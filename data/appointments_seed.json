@@ -1,0 +1,11 @@
+{
+  "appointments": [
+    {"id": "A1001", "name": "John Smith", "phone": "2045551234", "service": "haircut", "barber": "Romeo", "date": "2026-11-20", "start": "15:00"},
+    {"id": "A1002", "name": "Priya Patel", "phone": "2045559876", "service": "haircut_and_beard", "barber": "Damir", "date": "2026-11-20", "start": "11:00"},
+    {"id": "A1003", "name": "Daniel Lee", "phone": "2045553344", "service": "haircut", "barber": "Romeo", "date": "2026-11-20", "start": "10:00"},
+    {"id": "A1004", "name": "Chris Martin", "phone": "2045557788", "service": "haircut_and_beard", "barber": "Romeo", "date": "2026-11-20", "start": "10:30"},
+    {"id": "A1005", "name": "Mike Chen", "phone": "2045552468", "service": "beard_trim", "barber": "Romeo", "date": "2026-11-21", "start": "10:00"},
+    {"id": "A1006", "name": "Alex Brown", "phone": "2045551357", "service": "kids_cut", "barber": "Damir", "date": "2026-11-21", "start": "13:00"},
+    {"id": "A1007", "name": "Sam Wilson", "phone": "2045558642", "service": "hot_towel_shave", "barber": "Romeo", "date": "2026-11-24", "start": "16:00"}
+  ]
+}
