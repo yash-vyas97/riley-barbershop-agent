@@ -8,11 +8,11 @@ That keeps the business rules easy to read and easy to test.
 
 import json
 import random
-import shutil
-import threading
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+import storage
 
 # ---------------------------------------------------------------------------
 # Shop settings
@@ -44,12 +44,10 @@ OPENING_HOURS = {
 SLOT_STEP_MINUTES = 15          # appointments can start every 15 minutes
 CANCELLATION_NOTICE_HOURS = 12  # shop policy
 
-DATA_DIR = Path(__file__).parent / "data"
-DATA_FILE = DATA_DIR / "appointments.json"
-SEED_FILE = DATA_DIR / "appointments_seed.json"
+SEED_FILE = Path(__file__).parent / "data" / "appointments_seed.json"
 
-# Only one request may change the file at a time.
-_lock = threading.Lock()
+# The appointment book: Supabase if DATABASE_URL is set, otherwise a local JSON file.
+store = storage.get_store()
 
 
 class BookingError(Exception):
@@ -57,30 +55,39 @@ class BookingError(Exception):
 
 
 # ---------------------------------------------------------------------------
-# Loading and saving the appointment book
+# Sample data and reading the whole book
 # ---------------------------------------------------------------------------
 
-def _load() -> list[dict]:
-    if not DATA_FILE.exists():
-        shutil.copy(SEED_FILE, DATA_FILE)
-    with open(DATA_FILE) as f:
-        return json.load(f)["appointments"]
+def open_days_after(today: date, n: int) -> date:
+    """The n-th day the shop is open after `today` (1 = the next open day)."""
+    d, count = today, 0
+    while count < n:
+        d += timedelta(days=1)
+        if d.weekday() in OPENING_HOURS:
+            count += 1
+    return d
 
 
-def _save(appointments: list[dict]) -> None:
-    with open(DATA_FILE, "w") as f:
-        json.dump({"appointments": appointments}, f, indent=2)
+def sample_appointments(today: date) -> list[dict]:
+    """Sample bookings placed on the next few open days, so demo data never goes stale."""
+    with open(SEED_FILE) as f:
+        seed = json.load(f)["appointments"]
+    result = []
+    for s in seed:
+        a = {k: v for k, v in s.items() if k != "open_day"}
+        a["date"] = open_days_after(today, s["open_day"]).isoformat()
+        result.append(a)
+    return result
 
 
-def reset_book() -> None:
-    """Put the appointment book back to the starting sample data."""
-    with _lock:
-        shutil.copy(SEED_FILE, DATA_FILE)
+def reset_book(today: date | None = None) -> None:
+    """Replace every appointment with the sample data."""
+    store.replace_all(sample_appointments(today or now_local().date()))
 
 
 def list_appointments() -> list[dict]:
-    with _lock:
-        return _load()
+    with store.transaction() as book:
+        return list(book.appointments)
 
 
 # ---------------------------------------------------------------------------
@@ -207,8 +214,8 @@ def check_availability(day: str, service: str, barber: str | None = None,
         return f"The shop is closed on {d.strftime('%A')}, {d.isoformat()}. Open Tuesday to Saturday."
     opens, closes = hours
 
-    with _lock:
-        appointments = _load()
+    with store.transaction() as book:
+        appointments = book.appointments
 
     lines = []
     for b in barbers:
@@ -252,8 +259,8 @@ def book_appointment(name: str, phone: str, service: str, barber: str,
     minutes = check_service(service)
     barbers = check_barber(barber)
 
-    with _lock:
-        appointments = _load()
+    with store.transaction() as book:
+        appointments = book.appointments
         # If the caller said "whoever is free", pick the first barber who is free.
         chosen, last_error = None, None
         for b in barbers:
@@ -267,7 +274,7 @@ def book_appointment(name: str, phone: str, service: str, barber: str,
             raise last_error
 
         appt = {
-            "id": f"A{random.randint(1000, 9999)}",
+            "id": _new_id(appointments),
             "name": " ".join(name.split()).title(),
             "phone": normalize_phone(phone),
             "service": service,
@@ -275,8 +282,7 @@ def book_appointment(name: str, phone: str, service: str, barber: str,
             "date": d.isoformat(),
             "start": t.strftime("%H:%M"),
         }
-        appointments.append(appt)
-        _save(appointments)
+        book.add(appt)
 
     return f"Booked: {describe(appt)} for {appt['name']}."
 
@@ -284,8 +290,8 @@ def book_appointment(name: str, phone: str, service: str, barber: str,
 def find_appointment(name: str, phone: str, now: datetime | None = None) -> str:
     now = now or now_local()
     want_name, want_phone = normalize_name(name), normalize_phone(phone)
-    with _lock:
-        appointments = _load()
+    with store.transaction() as book:
+        appointments = book.appointments
 
     matches = [
         a for a in appointments
@@ -298,6 +304,14 @@ def find_appointment(name: str, phone: str, now: datetime | None = None) -> str:
         return "No upcoming appointment found for that name and phone number."
     matches.sort(key=lambda a: (a["date"], a["start"]))
     return "Upcoming appointments: " + "; ".join(describe(a) for a in matches) + "."
+
+
+def _new_id(appointments) -> str:
+    taken = {a["id"] for a in appointments}
+    while True:
+        new = f"A{random.randint(1000, 9999)}"
+        if new not in taken:
+            return new
 
 
 def _get_owned(appointments, appointment_id, name, phone) -> dict:
@@ -317,8 +331,8 @@ def reschedule_appointment(appointment_id: str, name: str, phone: str, new_day: 
     d = parse_date(new_day)
     t = parse_time(new_start_time)
 
-    with _lock:
-        appointments = _load()
+    with store.transaction() as book:
+        appointments = book.appointments
         appt = _get_owned(appointments, appointment_id, name, phone)
         minutes = SERVICES[appt["service"]]
         barbers = check_barber(barber) if barber else [appt["barber"]]
@@ -335,8 +349,7 @@ def reschedule_appointment(appointment_id: str, name: str, phone: str, new_day: 
             raise last_error
 
         old = describe(appt)
-        appt.update(barber=chosen, date=d.isoformat(), start=t.strftime("%H:%M"))
-        _save(appointments)
+        book.update(appt["id"], barber=chosen, date=d.isoformat(), start=t.strftime("%H:%M"))
 
     return f"Rescheduled. Old: {old}. New: {describe(appt)}."
 
@@ -344,12 +357,10 @@ def reschedule_appointment(appointment_id: str, name: str, phone: str, new_day: 
 def cancel_appointment(appointment_id: str, name: str, phone: str,
                        now: datetime | None = None) -> str:
     now = now or now_local()
-    with _lock:
-        appointments = _load()
-        appt = _get_owned(appointments, appointment_id, name, phone)
+    with store.transaction() as book:
+        appt = dict(_get_owned(book.appointments, appointment_id, name, phone))
         starts = to_datetime(date.fromisoformat(appt["date"]), time.fromisoformat(appt["start"]))
-        appointments.remove(appt)
-        _save(appointments)
+        book.remove(appt["id"])
 
     message = f"Cancelled: {describe(appt)}."
     if starts - now < timedelta(hours=CANCELLATION_NOTICE_HOURS):

@@ -11,15 +11,34 @@ Run it with:  uvicorn main:app --reload --port 8000
 import inspect
 import json
 import logging
+import os
+import secrets
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
-import scheduler
+import scheduler  # also loads settings from .env (see storage.py)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s")
 log = logging.getLogger("riley")
 
 app = FastAPI(title="Riley - The Weeknd Hair Salon tools")
+
+# Secrets come from environment variables (a local .env file, or Railway's settings).
+# If they're not set, the checks are skipped: fine on your laptop, never in the cloud.
+TOOLS_SECRET = os.environ.get("TOOLS_SECRET")      # Vapi sends this in a header
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD")  # protects the bookings pages
+
+basic_auth = HTTPBasic(auto_error=False)
+
+
+def require_admin(credentials: HTTPBasicCredentials | None = Depends(basic_auth)):
+    """Ask for a password before showing customer data (username can be anything)."""
+    if not ADMIN_PASSWORD:
+        return
+    if credentials is None or not secrets.compare_digest(credentials.password, ADMIN_PASSWORD):
+        raise HTTPException(status_code=401, detail="Password required",
+                            headers={"WWW-Authenticate": "Basic"})
 
 # Tool name (as set up in Vapi) -> the Python function that does the work.
 TOOLS = {
@@ -55,6 +74,11 @@ def run_tool(name: str, arguments: dict) -> str:
 
 @app.post("/vapi/tools")
 async def vapi_tools(request: Request):
+    # Only Vapi knows the secret, so random visitors can't book or cancel appointments.
+    if TOOLS_SECRET and not secrets.compare_digest(
+            request.headers.get("x-tools-secret", ""), TOOLS_SECRET):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
     body = await request.json()
     message = body.get("message", {})
     results = []
@@ -88,14 +112,14 @@ def health():
     return {"status": "ok", "service": "Riley tools server"}
 
 
-@app.get("/appointments")
+@app.get("/appointments", dependencies=[Depends(require_admin)])
 def appointments():
     """Open this in a browser to watch bookings change during a demo call."""
     book = sorted(scheduler.list_appointments(), key=lambda a: (a["date"], a["start"]))
     return {"count": len(book), "appointments": book}
 
 
-@app.post("/reset")
+@app.post("/reset", dependencies=[Depends(require_admin)])
 def reset():
     """Put the appointment book back to the sample data before a new demo."""
     scheduler.reset_book()

@@ -15,7 +15,7 @@ Caller ──voice──► Vapi: speech-to-text ─► LLM (Riley's system prom
                                    (check, book, find, reschedule, cancel)
                                               │
                                               ▼
-                                   data/appointments.json
+                                   Supabase (Postgres) database
 ```
 
 1. Vapi handles the voice parts: listening, transcribing, speaking, turn-taking and interruptions.
@@ -39,6 +39,7 @@ The AI can misunderstand, so important rules live in code, not only in the promp
 - Closed Sunday and Monday. Open Tue–Fri 10–7 and Sat 9–5. Appointments must finish before closing.
 - No double-booking. Each service's length (15–45 min) is checked against the barber's other bookings.
 - No booking in the past.
+- Bookings happen inside a locked database transaction, so two callers can't grab the same slot at the same moment.
 - Only the person who made a booking (same name and phone) can see, move or cancel it. A "not found" reply never reveals whether the name or the phone was the wrong part.
 - Every tool returns HTTP 200 with a plain-text `result` or `error`, which is the format Vapi expects.
 
@@ -46,10 +47,12 @@ The AI can misunderstand, so important rules live in code, not only in the promp
 
 ```
 main.py             Web server: receives Vapi tool calls, runs the right function
-scheduler.py        Appointment book and booking rules (plain Python, no web code)
+scheduler.py        Booking rules (plain Python, no web code)
+storage.py          Where bookings are saved: Supabase (Postgres) or a local JSON file
+.env.example        The secret settings the server needs (copy to .env)
 create_tools.py     One-time script that registers the 5 tools in your Vapi account
 system_prompt.md    Riley's system prompt (paste into Vapi)
-data/appointments_seed.json   Sample bookings; copied to appointments.json on first run
+data/appointments_seed.json   Sample bookings, placed on the next few open days by /reset
 tests/              Automated tests (pytest)
 ```
 
@@ -69,25 +72,27 @@ pip install -r requirements.txt
 pytest
 ```
 
-**3. Start the server**
+**3. Add your settings.** Copy `.env.example` to `.env` and fill in the Supabase connection string (Connect > Session pooler). Without `DATABASE_URL`, the server uses a local JSON file instead.
+
+**4. Start the server**
 ```
 uvicorn main:app --reload --port 8000
 ```
 Open http://localhost:8000/appointments to see the appointment book.
 
-**4. Make it public.** In a second terminal:
+**5. Make it public.** In a second terminal:
 ```
 ngrok http 8000
 ```
 Copy the `https://...` forwarding URL.
 
-**5. Create the tools in Vapi** (once). Use your **private** API key from the Vapi dashboard:
+**6. Create the tools in Vapi** (once). Use your **private** API key from the Vapi dashboard:
 ```
 $env:VAPI_API_KEY="your-private-key"
 python create_tools.py https://YOUR-NGROK-URL
 ```
 
-**6. Connect the assistant.** In the Vapi dashboard, open the assistant:
+**7. Connect the assistant.** In the Vapi dashboard, open the assistant:
 - Replace the system prompt with the contents of `system_prompt.md`.
 - Add the five tools.
 - Publish, then click **Talk** and try booking something.
@@ -107,7 +112,7 @@ Watch the uvicorn terminal during a call. Every tool call and result is logged.
 
 ## Limitations and next steps
 
-- The appointment book is a JSON file. A real shop would connect these same functions to its booking software instead.
-- The server has no authentication yet. Next step: Vapi credentials so only Vapi can call it.
+- Bookings are stored in Supabase. A real shop might connect these same functions to its existing booking software instead.
+- Tool calls must include a shared secret header (`x-tools-secret`), and the bookings page is password-protected.
 - Add SMS confirmations after booking.
 - Rebuild the voice side in LiveKit to compare against a hosted platform.

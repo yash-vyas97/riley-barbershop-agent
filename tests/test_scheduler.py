@@ -1,6 +1,6 @@
 """Run with:  pytest"""
 
-import shutil
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import main  # noqa: E402
 import scheduler  # noqa: E402
+import storage  # noqa: E402
 from scheduler import BookingError  # noqa: E402
 
 # Pretend it is Wednesday, November 18, 2026 at noon in Winnipeg.
@@ -19,11 +20,10 @@ NOW = datetime(2026, 11, 18, 12, 0, tzinfo=scheduler.SHOP_TZ)
 
 @pytest.fixture(autouse=True)
 def fresh_book(tmp_path, monkeypatch):
-    """Each test gets its own copy of the sample appointment book."""
-    data_file = tmp_path / "appointments.json"
-    shutil.copy(scheduler.SEED_FILE, data_file)
-    monkeypatch.setattr(scheduler, "DATA_FILE", data_file)
+    """Each test gets its own copy of the sample appointment book (a temporary JSON file)."""
+    monkeypatch.setattr(scheduler, "store", storage.JsonStore(tmp_path / "appointments.json"))
     monkeypatch.setattr(scheduler, "now_local", lambda: NOW)
+    scheduler.reset_book(today=NOW.date())
 
 
 def test_closed_on_monday():
@@ -119,3 +119,45 @@ def test_vapi_webhook_round_trip():
     results = response.json()["results"]
     assert results[0]["toolCallId"] == "call_1" and "Romeo" in results[0]["result"]
     assert results[1]["toolCallId"] == "call_2" and "already booked" in results[1]["error"]
+
+
+def test_sample_data_lands_on_open_days():
+    # From Wednesday Nov 18, the 2nd, 3rd and 4th open days are Fri 20, Sat 21 and Tue 24.
+    dates = {a["date"] for a in scheduler.list_appointments()}
+    assert dates == {"2026-11-20", "2026-11-21", "2026-11-24"}
+
+
+@pytest.mark.skipif(not os.environ.get("TEST_DATABASE_URL"),
+                    reason="set TEST_DATABASE_URL to run against a real Postgres database")
+def test_postgres_store_round_trip(monkeypatch):
+    """Same rules, real database: book, double-book, reschedule, cancel."""
+    monkeypatch.setattr(scheduler, "store", storage.PostgresStore(os.environ["TEST_DATABASE_URL"]))
+    scheduler.reset_book(today=NOW.date())
+    assert len(scheduler.list_appointments()) == 7
+
+    scheduler.book_appointment("Jane Doe", "2045550000", "haircut", "Damir", "2026-11-19", "14:00", now=NOW)
+    with pytest.raises(BookingError, match="already booked"):
+        scheduler.book_appointment("Bob Ray", "2045551111", "haircut", "Damir", "2026-11-19", "14:15", now=NOW)
+
+    scheduler.reschedule_appointment("A1001", "John Smith", "2045551234", "2026-11-21", "11:00", now=NOW)
+    assert "Saturday" in scheduler.find_appointment("John Smith", "2045551234", now=NOW)
+
+    scheduler.cancel_appointment("A1001", "John Smith", "2045551234", now=NOW)
+    assert len(scheduler.list_appointments()) == 7  # 7 + Jane - John
+    scheduler.reset_book(today=NOW.date())
+
+
+def test_tools_secret_is_required_when_set(monkeypatch):
+    monkeypatch.setattr(main, "TOOLS_SECRET", "s3cret")
+    client = TestClient(main.app)
+    payload = {"message": {"toolCallList": []}}
+    assert client.post("/vapi/tools", json=payload).status_code == 401
+    assert client.post("/vapi/tools", json=payload, headers={"x-tools-secret": "wrong"}).status_code == 401
+    assert client.post("/vapi/tools", json=payload, headers={"x-tools-secret": "s3cret"}).status_code == 200
+
+
+def test_bookings_page_needs_password_when_set(monkeypatch):
+    monkeypatch.setattr(main, "ADMIN_PASSWORD", "pw")
+    client = TestClient(main.app)
+    assert client.get("/appointments").status_code == 401
+    assert client.get("/appointments", auth=("owner", "pw")).status_code == 200
