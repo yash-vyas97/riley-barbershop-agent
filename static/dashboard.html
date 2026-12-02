@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bookings · The Weeknd Hair Salon</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%E2%9C%82%3C/text%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #f6f5f2; --card: #ffffff; --ink: #1f1e1c; --muted: #6b6862; --line: #e4e1da;
+    --closed: #efede8; --today: #fff8ec;
+    --romeo: #2f6fb3; --romeo-bg: #e5eff9;
+    --damir: #b26a12; --damir-bg: #fbefdc;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px;
+           padding: 18px 28px; background: var(--card); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 20px; font-weight: 650; }
+  header .sub { color: var(--muted); font-size: 13px; }
+  .updated { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 10px; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--ink);
+           border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button:hover { border-color: #c9c5bc; }
+  button.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 28px 48px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 24px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; }
+  .stat .label { color: var(--muted); font-size: 13px; }
+  .stat .value { font-size: 28px; font-weight: 650; margin-top: 2px; }
+  .stat .detail { color: var(--muted); font-size: 13px; }
+  section.card { margin-bottom: 24px; padding: 0; }
+  .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+                  padding: 14px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .section-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .week-label { font-weight: 600; min-width: 170px; text-align: center; }
+  .legend { display: flex; gap: 14px; font-size: 13px; color: var(--muted); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+
+  /* Calendar */
+  .cal-wrap { overflow-x: auto; }
+  .cal { display: grid; min-width: 760px; }
+  .cal .corner, .cal .day-head { padding: 10px 8px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .cal .day-head { text-align: center; border-left: 1px solid var(--line); }
+  .cal .day-head .dname { font-weight: 650; }
+  .cal .day-head.is-today { background: var(--today); }
+  .times { position: relative; }
+  .times span { position: absolute; right: 8px; transform: translateY(-50%); font-size: 12px; color: var(--muted); }
+  .day { position: relative; border-left: 1px solid var(--line); }
+  .day.is-today { background: var(--today); }
+  .hour-line { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line); }
+  .closed { position: absolute; left: 0; right: 0;
+            background: repeating-linear-gradient(135deg, var(--closed) 0 6px, transparent 6px 12px); }
+  .now-line { position: absolute; left: 0; right: 0; border-top: 2px solid #d4483b; z-index: 3; }
+  .appt { position: absolute; border-radius: 6px; padding: 2px 6px; font-size: 12px; line-height: 1.35;
+          overflow: hidden; z-index: 2; border-left: 3px solid; }
+  .appt div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .appt.Romeo { background: var(--romeo-bg); border-color: var(--romeo); color: #163a61; }
+  .appt.Damir { background: var(--damir-bg); border-color: var(--damir); color: #5e3707; }
+  .appt .t { font-weight: 650; }
+  .empty-week { padding: 10px 18px; color: var(--muted); font-size: 13px; }
+
+  /* Table */
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  td { white-space: nowrap; }
+  th, td { text-align: left; padding: 10px 18px; border-bottom: 1px solid var(--line); font-size: 14px; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  tr.past td { color: var(--muted); }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .pill.Romeo { background: var(--romeo-bg); color: var(--romeo); }
+  .pill.Damir { background: var(--damir-bg); color: var(--damir); }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; color: var(--muted); }
+  .error { margin: 24px auto; max-width: 600px; text-align: center; color: #a3322a; }
+  @media (max-width: 640px) { main, header { padding-left: 14px; padding-right: 14px; } th, td { padding: 8px 10px; } }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1 id="shop">The Weeknd Hair Salon</h1>
+    <div class="sub">Bookings made by Riley, the AI receptionist</div>
+  </div>
+  <div class="updated"><span id="updated">Loading…</span><button id="refresh">Refresh</button></div>
+</header>
+
+<main>
+  <div class="stats">
+    <div class="card stat"><div class="label">Today</div><div class="value" id="s-today">–</div><div class="detail" id="s-today-d"></div></div>
+    <div class="card stat"><div class="label">This week</div><div class="value" id="s-week">–</div><div class="detail" id="s-week-d"></div></div>
+    <div class="card stat"><div class="label">Next appointment</div><div class="value" id="s-next">–</div><div class="detail" id="s-next-d"></div></div>
+  </div>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>Calendar</h2>
+      <div class="controls">
+        <button id="prev" aria-label="Previous week">‹</button>
+        <span class="week-label" id="week-label"></span>
+        <button id="next" aria-label="Next week">›</button>
+        <button id="this-week">This week</button>
+      </div>
+      <div class="controls" id="barber-filter"></div>
+    </div>
+    <div class="cal-wrap"><div class="cal" id="cal"></div></div>
+    <div class="empty-week" id="empty-week" hidden>No bookings this week.</div>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2 id="table-title">Upcoming bookings</h2>
+      <div class="controls"><button id="toggle-past">Show past</button></div>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Date</th><th>Time</th><th>Service</th><th>Barber</th><th>Customer</th><th>Phone</th><th>ID</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+  </section>
+  <div class="error" id="error" hidden></div>
+</main>
+
+<script>
+const PX_PER_MIN = 1.6;
+const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+
+let data = null, weekOffset = 0, barberFilter = "All", showPast = false;
+
+// ----- date helpers (dates are "YYYY-MM-DD" strings, handled in UTC to avoid timezone drift)
+const toDate = s => new Date(s + "T00:00:00Z");
+const toStr = d => d.toISOString().slice(0, 10);
+const addDays = (s, n) => { const d = toDate(s); d.setUTCDate(d.getUTCDate() + n); return toStr(d); };
+const weekday = s => (toDate(s).getUTCDay() + 6) % 7;            // Monday = 0
+const mondayOf = s => addDays(s, -weekday(s));
+const mins = t => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+const fmtTime = t => { let [h, m] = t.split(":").map(Number); const ap = h >= 12 ? "PM" : "AM"; h = h % 12 || 12;
+                       return `${h}:${String(m).padStart(2, "0")} ${ap}`; };
+const fmtDate = s => { const d = toDate(s); return `${DAY_NAMES[weekday(s)]}, ${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`; };
+const fmtPhone = p => p && p.length === 10 ? `(${p.slice(0,3)}) ${p.slice(3,6)}-${p.slice(6)}` : (p || "");
+const money = n => `$${n}`;
+
+function el(tag, attrs = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k === "style") e.style.cssText = v; else e.setAttribute(k, v);
+  }
+  for (const c of children) e.append(c);   // text is added as text, never as HTML
+  return e;
+}
+
+async function load() {
+  try {
+    const res = await fetch("/api/bookings", { credentials: "same-origin", cache: "no-store" });
+    if (res.status === 401) { location.reload(); return; }
+    if (!res.ok) throw new Error(`Server answered ${res.status}`);
+    data = await res.json();
+    document.getElementById("error").hidden = true;
+    document.getElementById("updated").textContent = `Updated ${new Date().toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}`;
+    render();
+  } catch (e) {
+    const box = document.getElementById("error");
+    box.hidden = false; box.textContent = `Couldn't load bookings: ${e.message}`;
+  }
+}
+
+function visible(b) { return barberFilter === "All" || b.barber === barberFilter; }
+
+function render() {
+  document.getElementById("shop").textContent = data.shop;
+  renderFilter(); renderStats(); renderCalendar(); renderTable();
+}
+
+function renderFilter() {
+  const box = document.getElementById("barber-filter");
+  box.replaceChildren();
+  for (const name of ["All", ...data.barbers]) {
+    const b = el("button", { class: name === barberFilter ? "active" : "" });
+    if (name !== "All") b.append(el("span", { class: "dot", style: `background: var(--${name.toLowerCase()})` }));
+    b.append(name);
+    b.onclick = () => { barberFilter = name; render(); };
+    box.append(b);
+  }
+}
+
+function renderStats() {
+  const today = data.today, mon = mondayOf(today), sun = addDays(mon, 6);
+  const list = data.bookings.filter(visible);
+  const todays = list.filter(b => b.date === today);
+  const week = list.filter(b => b.date >= mon && b.date <= sun);
+  const sum = arr => arr.reduce((t, b) => t + b.price, 0);
+  document.getElementById("s-today").textContent = todays.length;
+  document.getElementById("s-today-d").textContent = `${money(sum(todays))} booked`;
+  document.getElementById("s-week").textContent = week.length;
+  document.getElementById("s-week-d").textContent = `${money(sum(week))} booked · ${fmtDate(mon)} – ${fmtDate(sun)}`;
+  const next = list.find(b => b.date > today || (b.date === today && b.start >= data.now));
+  document.getElementById("s-next").textContent = next ? fmtTime(next.start) : "None";
+  document.getElementById("s-next-d").textContent = next
+    ? `${next.date === today ? "Today" : fmtDate(next.date)} · ${next.name} · ${next.service_label} with ${next.barber}` : "No upcoming bookings";
+}
+
+function renderCalendar() {
+  const mon = addDays(mondayOf(data.today), weekOffset * 7);
+  const days = Object.keys(data.hours).map(Number).sort((a, b) => a - b).map(d => addDays(mon, d));
+  const opens = Object.values(data.hours).map(h => mins(h[0])), closes = Object.values(data.hours).map(h => mins(h[1]));
+  const start = Math.floor(Math.min(...opens) / 60) * 60, end = Math.ceil(Math.max(...closes) / 60) * 60;
+  const height = (end - start) * PX_PER_MIN + 14;   // a little room for the last hour label
+  const y = m => (m - start) * PX_PER_MIN;
+  const lanes = barberFilter === "All" ? data.barbers : [barberFilter];
+
+  document.getElementById("week-label").textContent = `${fmtDate(days[0])} – ${fmtDate(days[days.length - 1])}`;
+  const cal = document.getElementById("cal");
+  cal.replaceChildren();
+  cal.style.gridTemplateColumns = `64px repeat(${days.length}, 1fr)`;
+
+  cal.append(el("div", { class: "corner" }));
+  for (const d of days) {
+    const head = el("div", { class: "day-head" + (d === data.today ? " is-today" : "") },
+      el("div", { class: "dname" }, d === data.today ? "Today" : DAY_NAMES[weekday(d)]),
+      el("div", {}, `${MONTHS[toDate(d).getUTCMonth()]} ${toDate(d).getUTCDate()}`));
+    cal.append(head);
+  }
+
+  const times = el("div", { class: "times", style: `height:${height}px` });
+  for (let m = start; m <= end; m += 60) times.append(el("span", { style: `top:${y(m)}px` }, fmtTime(`${m / 60}:00`).replace(":00", "")));
+  cal.append(times);
+
+  let shown = 0;
+  for (const d of days) {
+    const col = el("div", { class: "day" + (d === data.today ? " is-today" : ""), style: `height:${height}px` });
+    for (let m = start; m <= end; m += 60) col.append(el("div", { class: "hour-line", style: `top:${y(m)}px` }));
+    const [o, c] = data.hours[String(weekday(d))].map(mins);
+    if (o > start) col.append(el("div", { class: "closed", style: `top:0;height:${y(o)}px` }));
+    if (c < end) col.append(el("div", { class: "closed", style: `top:${y(c)}px;height:${y(end) - y(c)}px` }));
+    if (d === data.today && mins(data.now) >= start && mins(data.now) <= end)
+      col.append(el("div", { class: "now-line", style: `top:${y(mins(data.now))}px` }));
+
+    for (const b of data.bookings.filter(b => b.date === d && visible(b))) {
+      const lane = lanes.indexOf(b.barber), w = 100 / lanes.length;
+      const block = el("div", {
+        class: `appt ${b.barber}`,
+        style: `top:${y(mins(b.start)) + 1}px;height:${Math.max(b.minutes * PX_PER_MIN - 2, 18)}px;` +
+               `left:calc(${lane * w}% + 3px);width:calc(${w}% - 6px)`,
+        title: `${fmtTime(b.start)}–${fmtTime(b.end)} · ${b.service_label} with ${b.barber}\n${b.name} · ${fmtPhone(b.phone)}`,
+      }, el("div", { class: "t" }, b.name));
+      if (b.minutes * PX_PER_MIN >= 40) block.append(el("div", {}, `${fmtTime(b.start).replace(" ", "")} · ${b.service_label}`));
+      col.append(block); shown++;
+    }
+    cal.append(col);
+  }
+  document.getElementById("empty-week").hidden = shown > 0;
+}
+
+function renderTable() {
+  const isPast = b => b.date < data.today || (b.date === data.today && b.end <= data.now);
+  const list = data.bookings.filter(visible).filter(b => showPast || !isPast(b));
+  document.getElementById("table-title").textContent = showPast ? "All bookings" : "Upcoming bookings";
+  document.getElementById("toggle-past").textContent = showPast ? "Hide past" : "Show past";
+  const rows = document.getElementById("rows");
+  rows.replaceChildren();
+  if (!list.length) { rows.append(el("tr", {}, el("td", { colspan: "7", style: "color:var(--muted)" }, "No bookings."))); return; }
+  for (const b of list) {
+    rows.append(el("tr", { class: isPast(b) ? "past" : "" },
+      el("td", {}, b.date === data.today ? "Today" : fmtDate(b.date)),
+      el("td", {}, `${fmtTime(b.start)} – ${fmtTime(b.end)}`),
+      el("td", {}, `${b.service_label} · ${money(b.price)}`),
+      el("td", {}, el("span", { class: `pill ${b.barber}` }, b.barber)),
+      el("td", {}, b.name),
+      el("td", {}, fmtPhone(b.phone)),
+      el("td", { class: "mono" }, b.id)));
+  }
+}
+
+document.getElementById("prev").onclick = () => { weekOffset--; renderCalendar(); };
+document.getElementById("next").onclick = () => { weekOffset++; renderCalendar(); };
+document.getElementById("this-week").onclick = () => { weekOffset = 0; renderCalendar(); };
+document.getElementById("toggle-past").onclick = () => { showPast = !showPast; renderTable(); };
+document.getElementById("refresh").onclick = load;
+
+load();
+setInterval(load, 30000);   // new phone bookings appear within 30 seconds
+</script>
+</body>
+</html>

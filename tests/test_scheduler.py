@@ -183,3 +183,15 @@ def test_cancel_allowed_when_caller_asked():
     client = TestClient(main.app)
     r = client.post("/vapi/tools", json=_cancel_payload(["Hi, I need to cancel my appointment", "Yes"]))
     assert "Cancelled" in r.json()["results"][0]["result"]
+
+
+def test_dashboard_and_api_need_password(monkeypatch):
+    monkeypatch.setattr(main, "ADMIN_PASSWORD", "pw")
+    client = TestClient(main.app)
+    assert client.get("/dashboard").status_code == 401
+    assert client.get("/api/bookings").status_code == 401
+    assert "Calendar" in client.get("/dashboard", auth=("owner", "pw")).text
+    data = client.get("/api/bookings", auth=("owner", "pw")).json()
+    assert len(data["bookings"]) == 7
+    first = data["bookings"][0]
+    assert {"service_label", "price", "minutes", "end"} <= first.keys()

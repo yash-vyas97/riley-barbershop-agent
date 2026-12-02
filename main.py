@@ -14,7 +14,11 @@ import logging
 import os
 import secrets
 
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 import scheduler  # also loads settings from .env (see storage.py)
@@ -168,3 +172,39 @@ def reset():
     """Put the appointment book back to the sample data before a new demo."""
     scheduler.reset_book()
     return {"status": "reset"}
+
+
+# ---------------------------------------------------------------------------
+# Dashboard for the shop owner (password protected)
+# ---------------------------------------------------------------------------
+
+DASHBOARD_FILE = Path(__file__).parent / "static" / "dashboard.html"
+
+
+@app.get("/dashboard", response_class=HTMLResponse, dependencies=[Depends(require_admin)])
+def dashboard():
+    return DASHBOARD_FILE.read_text(encoding="utf-8")
+
+
+@app.get("/api/bookings", dependencies=[Depends(require_admin)])
+def api_bookings():
+    """All bookings plus the shop details the dashboard needs to draw its calendar."""
+    now = scheduler.now_local()
+    bookings = []
+    for a in scheduler.list_appointments():
+        minutes = scheduler.SERVICES.get(a["service"], 30)
+        label, price = scheduler.SERVICE_INFO.get(a["service"], (a["service"], 0))
+        start = datetime.combine(date.fromisoformat(a["date"]), time.fromisoformat(a["start"]))
+        bookings.append({**a, "service_label": label, "price": price, "minutes": minutes,
+                         "end": (start + timedelta(minutes=minutes)).strftime("%H:%M")})
+    bookings.sort(key=lambda b: (b["date"], b["start"]))
+    return {
+        "shop": "The Weeknd Hair Salon",
+        "today": now.date().isoformat(),
+        "now": now.strftime("%H:%M"),
+        "barbers": scheduler.BARBERS,
+        # weekday (Mon=0) -> [opens, closes]
+        "hours": {str(d): [o.strftime("%H:%M"), c.strftime("%H:%M")]
+                  for d, (o, c) in scheduler.OPENING_HOURS.items()},
+        "bookings": bookings,
+    }

@@ -31,6 +31,15 @@ SERVICES = {
     "hot_towel_shave": 40,
 }
 
+# For the dashboard: how each service is shown, and its price in dollars.
+SERVICE_INFO = {
+    "haircut": ("Men's haircut", 30),
+    "haircut_and_beard": ("Haircut and beard trim", 45),
+    "beard_trim": ("Beard trim", 20),
+    "kids_cut": ("Kids' cut", 22),
+    "hot_towel_shave": ("Hot towel shave", 40),
+}
+
 # Python weekday numbers: Monday=0 ... Sunday=6
 # Missing days (Monday, Sunday) mean the shop is closed.
 OPENING_HOURS = {

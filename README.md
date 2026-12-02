@@ -32,6 +32,10 @@ Caller ──voice──► Vapi: speech-to-text ─► LLM (Riley's system prom
 | `reschedule_appointment` | Moves a booking, re-checking availability and ownership. |
 | `cancel_appointment` | Cancels a booking and flags it if it's under the 12-hour notice policy. |
 
+## Owner dashboard
+
+`/dashboard` (password protected) shows a week calendar with one lane per barber, an upcoming-bookings table, and daily/weekly totals. It refreshes every 30 seconds, so bookings made by phone appear on their own.
+
 ## Rules the server enforces (not just the AI)
 
 The AI can misunderstand, so important rules live in code, not only in the prompt:
@@ -41,6 +45,7 @@ The AI can misunderstand, so important rules live in code, not only in the promp
 - No booking in the past.
 - Bookings happen inside a locked database transaction, so two callers can't grab the same slot at the same moment.
 - Only the person who made a booking (same name and phone) can see, move or cancel it. A "not found" reply never reveals whether the name or the phone was the wrong part.
+- Riley can only cancel or reschedule if the caller actually asked to in this call. The server reads the conversation Vapi sends with each tool call and blocks the action otherwise.
 - Every tool returns HTTP 200 with a plain-text `result` or `error`, which is the format Vapi expects.
 
 ## Project layout
@@ -48,6 +53,7 @@ The AI can misunderstand, so important rules live in code, not only in the promp
 ```
 main.py             Web server: receives Vapi tool calls, runs the right function
 scheduler.py        Booking rules (plain Python, no web code)
+static/dashboard.html   The shop owner's dashboard (calendar + bookings table), served at /dashboard
 storage.py          Where bookings are saved: Supabase (Postgres) or a local JSON file
 .env.example        The secret settings the server needs (copy to .env)
 create_tools.py     One-time script that registers the 5 tools in your Vapi account
