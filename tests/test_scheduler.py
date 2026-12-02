@@ -161,3 +161,25 @@ def test_bookings_page_needs_password_when_set(monkeypatch):
     client = TestClient(main.app)
     assert client.get("/appointments").status_code == 401
     assert client.get("/appointments", auth=("owner", "pw")).status_code == 200
+
+
+def _cancel_payload(user_lines):
+    return {"message": {
+        "type": "tool-calls",
+        "artifact": {"messages": [{"role": "user", "message": line} for line in user_lines]},
+        "toolCallList": [{"id": "c1", "function": {"name": "cancel_appointment", "arguments": {
+            "appointment_id": "A1001", "name": "John Smith", "phone": "2045551234"}}}],
+    }}
+
+
+def test_cancel_blocked_when_caller_never_asked():
+    client = TestClient(main.app)
+    r = client.post("/vapi/tools", json=_cancel_payload(["I'd like a haircut Friday", "Yes", "No."]))
+    assert "Blocked" in r.json()["results"][0]["error"]
+    assert "A1001" in scheduler.find_appointment("John Smith", "2045551234", now=NOW)  # still booked
+
+
+def test_cancel_allowed_when_caller_asked():
+    client = TestClient(main.app)
+    r = client.post("/vapi/tools", json=_cancel_payload(["Hi, I need to cancel my appointment", "Yes"]))
+    assert "Cancelled" in r.json()["results"][0]["result"]

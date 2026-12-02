@@ -53,6 +53,48 @@ TOOLS = {
 INTERNAL_ARGS = {"now", "max_options"}
 
 
+# ---------------------------------------------------------------------------
+# Guardrail: the AI may only cancel or move a booking if the CALLER asked for it.
+# Prompts are suggestions; this check is a rule. Vapi includes the conversation
+# so far (message.artifact.messages) with each tool call, so we read what the
+# caller actually said before allowing a cancel or reschedule.
+# ---------------------------------------------------------------------------
+
+CANCEL_WORDS = ("cancel", "can't make", "cannot make", "can not make", "won't make",
+                "not going to make", "call off", "call it off")
+RESCHEDULE_WORDS = ("reschedule", "move", "change", "switch", "different time", "different day",
+                    "another time", "another day", "push it", "push my", "earlier", "later")
+GUARDED_TOOLS = {"cancel_appointment": CANCEL_WORDS, "reschedule_appointment": RESCHEDULE_WORDS}
+
+
+def caller_words(message: dict) -> str | None:
+    """Everything the caller has said so far in this call, lowercased.
+    Returns None if Vapi didn't include the conversation."""
+    artifact = message.get("artifact") or {}
+    lines = []
+    for m in artifact.get("messages") or []:
+        if m.get("role") == "user":
+            lines.append(str(m.get("message") or m.get("content") or ""))
+    if not lines:
+        for m in artifact.get("messagesOpenAIFormatted") or message.get("messagesOpenAIFormatted") or []:
+            if m.get("role") == "user":
+                lines.append(str(m.get("content") or ""))
+    if not lines:
+        return None
+    return " ".join(lines).lower().replace("’", "'")
+
+
+def check_caller_asked(name: str, said: str | None) -> None:
+    words = GUARDED_TOOLS.get(name)
+    if words is None or said is None:
+        return
+    if not any(w in said for w in words):
+        action = "cancel" if name == "cancel_appointment" else "reschedule"
+        raise scheduler.BookingError(
+            f"Blocked: the caller has not asked to {action} anything in this call, so nothing was changed. "
+            "Do not try again. If the caller said they don't need anything else, end the call with end_call_tool.")
+
+
 def run_tool(name: str, arguments: dict) -> str:
     """Run one tool and return its answer as a plain string."""
     func = TOOLS.get(name)
@@ -81,6 +123,7 @@ async def vapi_tools(request: Request):
 
     body = await request.json()
     message = body.get("message", {})
+    said = caller_words(message)
     results = []
 
     for call in message.get("toolCallList", []):
@@ -92,6 +135,7 @@ async def vapi_tools(request: Request):
 
         log.info("TOOL CALL  %s %s", name, arguments)
         try:
+            check_caller_asked(name, said)
             answer = run_tool(name, arguments)
             results.append({"toolCallId": call_id, "result": " ".join(answer.split())})
             log.info("RESULT     %s", answer)
