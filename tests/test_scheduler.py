@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import main  # noqa: E402
+import notify  # noqa: E402
 import scheduler  # noqa: E402
 import storage  # noqa: E402
 from scheduler import BookingError  # noqa: E402
@@ -269,3 +270,80 @@ def test_call_report_is_saved_and_shown(monkeypatch):
     assert [m["role"] for m in call["messages"]] == ["riley", "caller", "tool"]
     assert [e["kind"] for e in call["events"]] == ["call_ended"]                         # logged once
     assert client.get("/api/calls/nope", auth=("owner", "pw")).status_code == 404
+
+
+# ----- Text messages (Twilio is replaced with a fake that just remembers what was sent) -----
+
+@pytest.fixture
+def texts(monkeypatch):
+    for key, value in {"TWILIO_ACCOUNT_SID": "AC123", "TWILIO_AUTH_TOKEN": "tok",
+                       "TWILIO_FROM_NUMBER": "+12045550000", "BARBER_PHONE_ROMEO": "+12045551111",
+                       "BARBER_PHONE_DAMIR": "+12045552222", "SHOP_PHONE": "+18622862012"}.items():
+        monkeypatch.setenv(key, value)
+    sent = []
+
+    def fake_send(to, body):
+        if to.endswith("9999"):
+            raise RuntimeError("Twilio said: The number is unverified.")
+        sent.append((to, body))
+        return "SM1"
+    monkeypatch.setattr(notify, "send_sms", fake_send)
+    return sent
+
+
+def tool_call(client, name, args, said):
+    return client.post("/vapi/tools", json={"message": {
+        "type": "tool-calls", "call": {"id": "call-9"},
+        "artifact": {"messages": [{"role": "user", "message": said}]},
+        "toolCallList": [{"id": "t1", "function": {"name": name, "arguments": args}}]}}).json()
+
+
+def test_booking_texts_customer_and_barber(texts):
+    client = TestClient(main.app)
+    answer = tool_call(client, "book_appointment", {"name": "Jay Paul", "phone": "431-338-7322",
+                       "service": "kids_cut", "barber": "Damir", "day": "2026-11-20",
+                       "start_time": "16:00"}, "book a kids cut please")
+    assert "Booked" in answer["results"][0]["result"]
+    assert [to for to, _ in texts] == ["+14313387322", "+12045552222"]
+    assert "Hi Jay, you're booked" in texts[0][1] and "Fri, Nov 20 at 4:00 PM" in texts[0][1]
+    assert "(862) 286-2012" in texts[0][1]
+    assert texts[1][1].startswith("Riley: NEW booking. Kids' cut")
+    kinds = [e["kind"] for e in scheduler.store.list_events(50)]
+    assert kinds.count("text_sent") == 2
+
+
+def test_reschedule_to_other_barber_tells_both(texts):
+    client = TestClient(main.app)
+    tool_call(client, "book_appointment", {"name": "Jay Paul", "phone": "4313387322", "service": "kids_cut",
+              "barber": "Damir", "day": "2026-11-20", "start_time": "16:00"}, "book it")
+    appt_id = [a for a in scheduler.list_appointments() if a["name"] == "Jay Paul"][0]["id"]
+    texts.clear()
+    tool_call(client, "reschedule_appointment", {"appointment_id": appt_id, "name": "Jay Paul",
+              "phone": "4313387322", "new_day": "2026-11-21", "new_start_time": "11:00",
+              "barber": "Romeo"}, "can I reschedule to Saturday")
+    assert [to for to, _ in texts] == ["+14313387322", "+12045551111", "+12045552222"]
+    assert "(was Fri, Nov 20 at 4:00 PM)" in texts[0][1]
+
+
+def test_cancel_texts_and_failed_text_is_logged(texts):
+    client = TestClient(main.app)
+    tool_call(client, "book_appointment", {"name": "Jay Paul", "phone": "2045559999", "service": "kids_cut",
+              "barber": "Damir", "day": "2026-11-20", "start_time": "16:00"}, "book it")
+    appt_id = [a for a in scheduler.list_appointments() if a["name"] == "Jay Paul"][0]["id"]
+    texts.clear()
+    answer = tool_call(client, "cancel_appointment", {"appointment_id": appt_id, "name": "Jay Paul",
+                       "phone": "2045559999"}, "I need to cancel")
+    assert "Cancelled" in answer["results"][0]["result"]          # the cancel still worked
+    assert texts == [("+12045552222", texts[0][1])] and "CANCELLED" in texts[0][1]
+    failed = [e for e in scheduler.store.list_events(50) if e["kind"] == "text_failed"]
+    assert failed and "…9999" in failed[0]["summary"] and "unverified" in failed[0]["summary"]
+
+
+def test_no_texts_without_twilio_keys(monkeypatch):
+    monkeypatch.delenv("TWILIO_ACCOUNT_SID", raising=False)
+    monkeypatch.setattr(notify, "send_sms", lambda *a: pytest.fail("should not send"))
+    client = TestClient(main.app)
+    answer = tool_call(client, "book_appointment", {"name": "Jay Paul", "phone": "4313387322",
+                       "service": "kids_cut", "barber": "Damir", "day": "2026-11-20",
+                       "start_time": "16:00"}, "book it")
+    assert "Booked" in answer["results"][0]["result"]

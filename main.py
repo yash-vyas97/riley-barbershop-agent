@@ -18,10 +18,11 @@ import secrets
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
+import notify
 import scheduler  # also loads settings from .env (see storage.py)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s")
@@ -158,8 +159,30 @@ def record_tool_outcome(name, arguments, call_id, answer=None, error=None):
                {"tool": name, "arguments": arguments})
 
 
+def appointment_by_id(appointment_id) -> dict | None:
+    if not appointment_id:
+        return None
+    return next((dict(a) for a in scheduler.list_appointments() if a["id"] == appointment_id), None)
+
+
+def queue_texts(background: BackgroundTasks, name, before, answer, call_id):
+    """After a booking change, line up the confirmation texts (sent once Vapi has its answer)."""
+    if name not in CHANGE_TOOLS or not notify.enabled():
+        return
+    action = CHANGE_TOOLS[name]
+    if action == "cancelled":
+        appt, old = before, None          # it's gone from the book, so use the copy from before
+    else:
+        found = re.search(r"appointment ID (A\d+)", answer)
+        appt, old = appointment_by_id(found.group(1) if found else None), before
+    if not appt:
+        return
+    background.add_task(notify.send_texts, notify.plan_texts(action, appt, old),
+                        appt["id"], call_id, record)
+
+
 @app.post("/vapi/tools")
-async def vapi_tools(request: Request):
+async def vapi_tools(request: Request, background: BackgroundTasks):
     # Only Vapi knows the secret, so random visitors can't book or cancel appointments.
     if TOOLS_SECRET and not secrets.compare_digest(
             request.headers.get("x-tools-secret", ""), TOOLS_SECRET):
@@ -181,10 +204,12 @@ async def vapi_tools(request: Request):
         log.info("TOOL CALL  %s %s", name, arguments)
         try:
             check_caller_asked(name, said)
+            before = appointment_by_id(arguments.get("appointment_id"))  # for cancel/reschedule texts
             answer = run_tool(name, arguments)
             results.append({"toolCallId": call_id, "result": " ".join(answer.split())})
             log.info("RESULT     %s", answer)
             record_tool_outcome(name, arguments, vapi_call_id, answer=answer)
+            queue_texts(background, name, before, answer, vapi_call_id)
         except scheduler.BookingError as e:
             results.append({"toolCallId": call_id, "error": str(e)})
             log.info("ERROR      %s", e)
