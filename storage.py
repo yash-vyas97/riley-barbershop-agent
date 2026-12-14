@@ -15,6 +15,9 @@ scheduler.py never knows which one it is talking to. It only does:
 
 Everything inside one `with` block happens as a single locked transaction,
 so two callers can never book the same slot at the same moment.
+
+Each store also keeps an append-only activity log (log_event / list_events):
+a record of everything Riley did, for the shop owner to audit.
 """
 
 import json
@@ -28,6 +31,11 @@ from dotenv import load_dotenv
 load_dotenv()  # reads a local .env file if there is one (never commit .env!)
 
 DATA_DIR = Path(__file__).parent / "data"
+
+
+def _now_iso():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
 
 
 class _Book:
@@ -85,6 +93,22 @@ class JsonStore:
         with self._lock:
             self._write(appointments)
 
+    # ----- activity log (append-only) -----
+    def _activity_path(self):
+        return self.path.with_name("activity.json")
+
+    def log_event(self, event: dict):
+        with self._lock:
+            path = self._activity_path()
+            events = json.loads(path.read_text()) if path.exists() else []
+            events.append({"id": len(events) + 1, "created_at": _now_iso(), **event})
+            path.write_text(json.dumps(events, indent=2))
+
+    def list_events(self, limit: int = 200):
+        path = self._activity_path()
+        events = json.loads(path.read_text()) if path.exists() else []
+        return list(reversed(events))[:limit]
+
 
 # ---------------------------------------------------------------------------
 # PostgreSQL (Supabase)
@@ -131,6 +155,23 @@ class PostgresStore:
                             (data["barber"], data["date"], data["start"], data["id"]))
                     elif action == "remove":
                         cur.execute("delete from appointments where id = %s", (data,))
+
+    # ----- activity log (append-only) -----
+    def log_event(self, event: dict):
+        with self._connect() as conn:
+            conn.execute(
+                "insert into activity (kind, summary, appointment_id, call_id, details) "
+                "values (%s, %s, %s, %s, %s)",
+                (event["kind"], event["summary"], event.get("appointment_id"),
+                 event.get("call_id"), json.dumps(event.get("details") or {})))
+
+    def list_events(self, limit: int = 200):
+        with self._connect() as conn:
+            rows = conn.execute(
+                "select id, created_at, kind, summary, appointment_id, call_id, details "
+                "from activity order by created_at desc, id desc limit %s", (limit,)).fetchall()
+        return [{"id": r[0], "created_at": r[1].isoformat(), "kind": r[2], "summary": r[3],
+                 "appointment_id": r[4], "call_id": r[5], "details": r[6] or {}} for r in rows]
 
     def replace_all(self, appointments):
         with self.transaction() as book:

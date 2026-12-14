@@ -195,3 +195,40 @@ def test_dashboard_and_api_need_password(monkeypatch):
     assert len(data["bookings"]) == 7
     first = data["bookings"][0]
     assert {"service_label", "price", "minutes", "end"} <= first.keys()
+
+
+def _tool_call(name, arguments, user_lines=("yes",)):
+    return {"message": {
+        "type": "tool-calls", "call": {"id": "call-123"},
+        "artifact": {"messages": [{"role": "user", "message": line} for line in user_lines]},
+        "toolCallList": [{"id": "t1", "function": {"name": name, "arguments": arguments}}],
+    }}
+
+
+def test_activity_log_records_bookings_blocks_and_failures():
+    client = TestClient(main.app)
+    client.post("/vapi/tools", json=_tool_call("book_appointment", {
+        "name": "Jane Doe", "phone": "2045550000", "service": "haircut", "barber": "Damir",
+        "day": "2026-11-19", "start_time": "14:00"}))
+    client.post("/vapi/tools", json=_tool_call("book_appointment", {
+        "name": "Bob Ray", "phone": "2045551111", "service": "haircut", "barber": "Damir",
+        "day": "2026-11-19", "start_time": "14:15"}))
+    client.post("/vapi/tools", json=_tool_call("cancel_appointment", {
+        "appointment_id": "A1001", "name": "John Smith", "phone": "2045551234"}, ["No."]))
+    client.post("/vapi/tools", json=_tool_call("check_availability", {"day": "2026-11-20", "service": "haircut"}))
+
+    events = client.get("/api/activity").json()["events"]
+    assert [e["kind"] for e in events] == ["blocked", "failed", "booked"]  # newest first; look-ups not logged
+    assert all(e["call_id"] == "call-123" for e in events)
+    assert events[0]["appointment_id"] == "A1001"
+    assert events[2]["appointment_id"].startswith("A")
+
+
+def test_reset_is_logged_and_never_erases_the_log():
+    client = TestClient(main.app)
+    client.post("/vapi/tools", json=_tool_call("book_appointment", {
+        "name": "Jane Doe", "phone": "2045550000", "service": "haircut", "barber": "Damir",
+        "day": "2026-11-19", "start_time": "14:00"}))
+    client.post("/reset")
+    kinds = [e["kind"] for e in client.get("/api/activity").json()["events"]]
+    assert kinds == ["reset", "booked"]

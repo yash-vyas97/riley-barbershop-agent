@@ -36,6 +36,10 @@ Caller ──voice──► Vapi: speech-to-text ─► LLM (Riley's system prom
 
 `/dashboard` (password protected) shows a week calendar with one lane per barber, an upcoming-bookings table, and daily/weekly totals. It refreshes every 30 seconds, so bookings made by phone appear on their own.
 
+## Activity log (audit trail)
+
+Every booking change Riley makes is written to an append-only `activity` table, along with anything she tried that was **blocked** (for example, a cancel the caller never asked for) or **failed** (for example, a slot that was already taken). Each entry records the Vapi call it came from. The owner sees it on the dashboard's **Activity log** page. Look-ups that change nothing are not logged, and entries are never edited or deleted. Create the table with `data/activity_table.sql`.
+
 ## Rules the server enforces (not just the AI)
 
 The AI can misunderstand, so important rules live in code, not only in the prompt:

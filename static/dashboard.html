@@ -75,19 +75,46 @@
   .pill.Damir { background: var(--damir-bg); color: var(--damir); }
   .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; color: var(--muted); }
   .error { margin: 24px auto; max-width: 600px; text-align: center; color: #a3322a; }
+  .layout { display: grid; grid-template-columns: 210px 1fr; min-height: 100vh; }
+  .sidebar { background: #1f1e1c; color: #e9e6df; padding: 20px 14px; position: sticky; top: 0; height: 100vh; }
+  .sidebar .brand { font-weight: 650; font-size: 15px; padding: 0 10px 18px; line-height: 1.3; }
+  .sidebar .brand small { display: block; color: #a19d94; font-weight: 400; font-size: 12px; }
+  .sidebar a { display: block; color: #cfcbc2; text-decoration: none; padding: 9px 10px; border-radius: 8px; font-size: 14px; }
+  .sidebar a:hover { background: #2c2b28; color: #fff; }
+  .sidebar a.active { background: #3a3834; color: #fff; font-weight: 600; }
+  .kind { display: inline-block; min-width: 92px; text-align: center; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 650; }
+  .kind.booked { background: #e5f4e4; color: #2d6a2a; }
+  .kind.rescheduled { background: #e7f1fb; color: #23598f; }
+  .kind.cancelled { background: #f9ece7; color: #993c1d; }
+  .kind.blocked { background: #fbebeb; color: #a3322a; }
+  .kind.failed, .kind.error { background: #f0efec; color: #5f5e5a; }
+  .kind.reset { background: #efedff; color: #534ab7; }
+  td.summary { white-space: normal; min-width: 320px; }
+  @media (max-width: 800px) {
+    .layout { grid-template-columns: 1fr; }
+    .sidebar { position: static; height: auto; display: flex; gap: 6px; align-items: center; padding: 10px; overflow-x: auto; }
+    .sidebar .brand { padding: 0 10px 0 4px; white-space: nowrap; }
+  }
   @media (max-width: 640px) { main, header { padding-left: 14px; padding-right: 14px; } th, td { padding: 8px 10px; } }
 </style>
 </head>
 <body>
+<div class="layout">
+<nav class="sidebar">
+  <div class="brand">Riley<small>AI receptionist</small></div>
+  <a href="#bookings" data-page="bookings">Bookings</a>
+  <a href="#activity" data-page="activity">Activity log</a>
+</nav>
+<div class="content">
 <header>
   <div>
     <h1 id="shop">The Weeknd Hair Salon</h1>
-    <div class="sub">Bookings made by Riley, the AI receptionist</div>
+    <div class="sub">Everything Riley, the AI receptionist, has booked and done</div>
   </div>
   <div class="updated"><span id="updated">Loading…</span><button id="refresh">Refresh</button></div>
 </header>
 
-<main>
+<main id="page-bookings">
   <div class="stats">
     <div class="card stat"><div class="label">Today</div><div class="value" id="s-today">–</div><div class="detail" id="s-today-d"></div></div>
     <div class="card stat"><div class="label">This week</div><div class="value" id="s-week">–</div><div class="detail" id="s-week-d"></div></div>
@@ -119,8 +146,24 @@
       <tbody id="rows"></tbody>
     </table></div>
   </section>
-  <div class="error" id="error" hidden></div>
 </main>
+
+<main id="page-activity" hidden>
+  <section class="card">
+    <div class="section-head">
+      <h2>Activity log</h2>
+      <div class="controls" id="kind-filter"></div>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>When</th><th>Event</th><th>What happened</th><th>Booking</th><th>Call</th></tr></thead>
+      <tbody id="activity-rows"></tbody>
+    </table></div>
+  </section>
+  <p style="color:var(--muted);font-size:13px">Every booking change Riley makes, plus anything she tried that was blocked or failed. Entries are never edited or deleted.</p>
+</main>
+<div class="error" id="error" hidden></div>
+</div>
+</div>
 
 <script>
 const PX_PER_MIN = 1.6;
@@ -128,6 +171,9 @@ const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 
 let data = null, weekOffset = 0, barberFilter = "All", showPast = false;
+let events = [], kindFilter = "all";
+const KINDS = [["all", "All"], ["booked", "Booked"], ["rescheduled", "Rescheduled"], ["cancelled", "Cancelled"],
+               ["blocked", "Blocked"], ["failed", "Failed"]];
 
 // ----- date helpers (dates are "YYYY-MM-DD" strings, handled in UTC to avoid timezone drift)
 const toDate = s => new Date(s + "T00:00:00Z");
@@ -151,18 +197,22 @@ function el(tag, attrs = {}, ...children) {
   return e;
 }
 
+async function getJSON(url) {
+  const res = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+  if (res.status === 401) { location.reload(); throw new Error("Signed out"); }
+  if (!res.ok) throw new Error(`Server answered ${res.status}`);
+  return res.json();
+}
+
 async function load() {
   try {
-    const res = await fetch("/api/bookings", { credentials: "same-origin", cache: "no-store" });
-    if (res.status === 401) { location.reload(); return; }
-    if (!res.ok) throw new Error(`Server answered ${res.status}`);
-    data = await res.json();
+    [data, { events }] = await Promise.all([getJSON("/api/bookings"), getJSON("/api/activity")]);
     document.getElementById("error").hidden = true;
     document.getElementById("updated").textContent = `Updated ${new Date().toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}`;
     render();
   } catch (e) {
     const box = document.getElementById("error");
-    box.hidden = false; box.textContent = `Couldn't load bookings: ${e.message}`;
+    box.hidden = false; box.textContent = `Couldn't load the dashboard: ${e.message}`;
   }
 }
 
@@ -170,8 +220,43 @@ function visible(b) { return barberFilter === "All" || b.barber === barberFilter
 
 function render() {
   document.getElementById("shop").textContent = data.shop;
-  renderFilter(); renderStats(); renderCalendar(); renderTable();
+  renderFilter(); renderStats(); renderCalendar(); renderTable(); renderActivity();
 }
+
+function fmtWhen(e) {   // the server already converted the time to the shop's time zone
+  return `${e.local_date === data.today ? "Today" : fmtDate(e.local_date)}, ${e.local_time}`;
+}
+
+function renderActivity() {
+  const box = document.getElementById("kind-filter");
+  box.replaceChildren();
+  for (const [key, label] of KINDS) {
+    const count = key === "all" ? events.length : events.filter(e => e.kind === key || (key === "failed" && e.kind === "error")).length;
+    const b = el("button", { class: key === kindFilter ? "active" : "" }, `${label} (${count})`);
+    b.onclick = () => { kindFilter = key; renderActivity(); };
+    box.append(b);
+  }
+  const rows = document.getElementById("activity-rows");
+  rows.replaceChildren();
+  const list = events.filter(e => kindFilter === "all" || e.kind === kindFilter || (kindFilter === "failed" && e.kind === "error"));
+  if (!list.length) { rows.append(el("tr", {}, el("td", { colspan: "5", style: "color:var(--muted)" }, "Nothing logged yet."))); return; }
+  for (const e of list) {
+    rows.append(el("tr", {},
+      el("td", {}, fmtWhen(e)),
+      el("td", {}, el("span", { class: `kind ${e.kind}` }, e.kind.charAt(0).toUpperCase() + e.kind.slice(1))),
+      el("td", { class: "summary" }, e.summary),
+      el("td", { class: "mono" }, e.appointment_id || ""),
+      el("td", { class: "mono", title: e.call_id || "" }, e.call_id ? e.call_id.slice(0, 8) : "")));
+  }
+}
+
+function showPage() {
+  const page = location.hash === "#activity" ? "activity" : "bookings";
+  document.getElementById("page-bookings").hidden = page !== "bookings";
+  document.getElementById("page-activity").hidden = page !== "activity";
+  document.querySelectorAll(".sidebar a").forEach(a => a.classList.toggle("active", a.dataset.page === page));
+}
+window.addEventListener("hashchange", showPage);
 
 function renderFilter() {
   const box = document.getElementById("barber-filter");
@@ -202,7 +287,9 @@ function renderStats() {
 }
 
 function renderCalendar() {
-  const mon = addDays(mondayOf(data.today), weekOffset * 7);
+  // On Sundays the shop's week is over, so start from the coming week.
+  const base = weekday(data.today) === 6 ? addDays(data.today, 1) : data.today;
+  const mon = addDays(mondayOf(base), weekOffset * 7);
   const days = Object.keys(data.hours).map(Number).sort((a, b) => a - b).map(d => addDays(mon, d));
   const opens = Object.values(data.hours).map(h => mins(h[0])), closes = Object.values(data.hours).map(h => mins(h[1]));
   const start = Math.floor(Math.min(...opens) / 60) * 60, end = Math.ceil(Math.max(...closes) / 60) * 60;
@@ -279,6 +366,7 @@ document.getElementById("this-week").onclick = () => { weekOffset = 0; renderCal
 document.getElementById("toggle-past").onclick = () => { showPast = !showPast; renderTable(); };
 document.getElementById("refresh").onclick = load;
 
+showPage();
 load();
 setInterval(load, 30000);   // new phone bookings appear within 30 seconds
 </script>

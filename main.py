@@ -12,6 +12,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import secrets
 
 from datetime import date, datetime, time, timedelta
@@ -118,6 +119,45 @@ def run_tool(name: str, arguments: dict) -> str:
         raise scheduler.BookingError(f"Missing information: {', '.join(missing)}.")
 
 
+# ---------------------------------------------------------------------------
+# Activity log: an append-only record of everything Riley did, so the owner can
+# audit her work. Logging must never break a live call, so failures are swallowed.
+# ---------------------------------------------------------------------------
+
+CHANGE_TOOLS = {
+    "book_appointment": "booked",
+    "reschedule_appointment": "rescheduled",
+    "cancel_appointment": "cancelled",
+}
+
+
+def record(kind: str, summary: str, appointment_id: str | None = None,
+           call_id: str | None = None, details: dict | None = None) -> None:
+    try:
+        scheduler.store.log_event({"kind": kind, "summary": summary, "appointment_id": appointment_id,
+                                   "call_id": call_id, "details": details or {}})
+    except Exception:
+        log.exception("Could not write to the activity log")
+
+
+def record_tool_outcome(name, arguments, call_id, answer=None, error=None):
+    """Log what a booking-changing tool did (or why it didn't)."""
+    if name not in CHANGE_TOOLS:
+        return  # look-ups (check_availability, find_appointment) don't change anything
+    appt_id = arguments.get("appointment_id")
+    if answer:
+        found = re.search(r"appointment ID (A\d+)", answer)
+        record(CHANGE_TOOLS[name], answer, found.group(1) if found else appt_id, call_id,
+               {"tool": name, "arguments": arguments})
+    elif error and error.startswith("Blocked"):
+        action = "cancel" if name == "cancel_appointment" else "reschedule"
+        record("blocked", f"Blocked a {action} the caller didn't ask for.", appt_id, call_id,
+               {"tool": name, "arguments": arguments, "reason": error})
+    elif error:
+        record("failed", f"{name.replace('_', ' ').capitalize()} failed: {error}", appt_id, call_id,
+               {"tool": name, "arguments": arguments})
+
+
 @app.post("/vapi/tools")
 async def vapi_tools(request: Request):
     # Only Vapi knows the secret, so random visitors can't book or cancel appointments.
@@ -128,6 +168,7 @@ async def vapi_tools(request: Request):
     body = await request.json()
     message = body.get("message", {})
     said = caller_words(message)
+    vapi_call_id = (message.get("call") or {}).get("id")
     results = []
 
     for call in message.get("toolCallList", []):
@@ -143,11 +184,15 @@ async def vapi_tools(request: Request):
             answer = run_tool(name, arguments)
             results.append({"toolCallId": call_id, "result": " ".join(answer.split())})
             log.info("RESULT     %s", answer)
+            record_tool_outcome(name, arguments, vapi_call_id, answer=answer)
         except scheduler.BookingError as e:
             results.append({"toolCallId": call_id, "error": str(e)})
             log.info("ERROR      %s", e)
+            record_tool_outcome(name, arguments, vapi_call_id, error=str(e))
         except Exception as e:  # never crash the call; tell the AI something went wrong
             log.exception("Unexpected error")
+            record("error", f"System error during {name}: {e}", arguments.get("appointment_id"),
+                   vapi_call_id, {"tool": name, "arguments": arguments})
             results.append({"toolCallId": call_id,
                             "error": "The booking system had a problem. Offer to have a barber call back."})
 
@@ -171,6 +216,7 @@ def appointments():
 def reset():
     """Put the appointment book back to the sample data before a new demo."""
     scheduler.reset_book()
+    record("reset", "Appointment book reset to the sample data.")
     return {"status": "reset"}
 
 
@@ -208,3 +254,14 @@ def api_bookings():
                   for d, (o, c) in scheduler.OPENING_HOURS.items()},
         "bookings": bookings,
     }
+
+
+@app.get("/api/activity", dependencies=[Depends(require_admin)])
+def api_activity(limit: int = 200):
+    """The activity log, newest first, with times converted to the shop's time zone."""
+    events = scheduler.store.list_events(min(limit, 1000))
+    for e in events:
+        when = datetime.fromisoformat(e["created_at"]).astimezone(scheduler.SHOP_TZ)
+        e["local_date"] = when.date().isoformat()
+        e["local_time"] = when.strftime("%I:%M %p").lstrip("0")
+    return {"events": events}
