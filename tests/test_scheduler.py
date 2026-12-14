@@ -347,3 +347,61 @@ def test_no_texts_without_twilio_keys(monkeypatch):
                        "service": "kids_cut", "barber": "Damir", "day": "2026-11-20",
                        "start_time": "16:00"}, "book it")
     assert "Booked" in answer["results"][0]["result"]
+
+
+def test_owner_gets_one_email_per_call(texts, monkeypatch):
+    monkeypatch.setenv("RESEND_API_KEY", "re_test")
+    monkeypatch.setenv("OWNER_EMAIL", "owner@example.com")
+    monkeypatch.setenv("DASHBOARD_URL", "https://riley.example.com/")
+    emails = []
+    monkeypatch.setattr(notify, "send_email", lambda **e: emails.append(e) or "em_1")
+    client = TestClient(main.app)
+    tool_call(client, "book_appointment", {"name": "Jay <b>Paul</b>", "phone": "4313387322",
+              "service": "kids_cut", "barber": "Damir", "day": "2026-11-20", "start_time": "16:00"}, "book it")
+    report = end_of_call_report("call-9")
+    client.post("/vapi/events", json=report)
+    client.post("/vapi/events", json=report)                       # a repeat doesn't email twice
+    assert len(emails) == 1
+    email = emails[0]
+    assert email["subject"] == "Riley: Booked - call from (204) 555-0101"
+    assert "https://riley.example.com/dashboard#calls/call-9" in email["html"]
+    assert "Jay &lt;B&gt;Paul&lt;/B&gt;" in email["html"]              # caller words can't inject HTML
+    assert "- Booked: kids cut with Damir" in email["text"] and "Texted the customer" in email["text"] and "Caller asked about prices." in email["text"]
+    assert any(e["kind"] == "email_sent" for e in scheduler.store.list_events(50))
+
+
+def test_customer_who_asks_gets_an_email(texts, monkeypatch):
+    monkeypatch.setenv("RESEND_API_KEY", "re_test")
+    monkeypatch.delenv("OWNER_EMAIL", raising=False)
+    emails = []
+    monkeypatch.setattr(notify, "send_email", lambda **e: emails.append(e) or "em_1")
+    client = TestClient(main.app)
+    answer = tool_call(client, "book_appointment", {"name": "Jay Paul", "phone": "4313387322",
+                       "service": "kids_cut", "barber": "Damir", "day": "2026-11-20", "start_time": "16:00",
+                       "email": " Jay.Paul@Gmail.com "}, "book it")
+    assert "A confirmation email will go to jay.paul@gmail.com" in answer["results"][0]["result"]
+    assert emails[0]["to"] == "jay.paul@gmail.com"
+    assert emails[0]["subject"] == "You're booked: Kids' cut with Damir, Fri, Nov 20 at 4:00 PM"
+    assert "86 Donald Street" in emails[0]["html"]
+
+    appt_id = [a for a in scheduler.list_appointments() if a["name"] == "Jay Paul"][0]["id"]
+    tool_call(client, "cancel_appointment", {"appointment_id": appt_id, "name": "Jay Paul",
+              "phone": "4313387322"}, "please cancel it")
+    assert emails[1]["subject"].startswith("Your appointment is cancelled")
+    client.post("/vapi/events", json=end_of_call_report("call-9"))
+    assert len(emails) == 2                                   # no OWNER_EMAIL, so no owner email
+
+
+def test_no_email_when_not_asked_and_bad_email_is_refused(texts, monkeypatch):
+    monkeypatch.setenv("RESEND_API_KEY", "re_test")
+    emails = []
+    monkeypatch.setattr(notify, "send_email", lambda **e: emails.append(e) or "em_1")
+    client = TestClient(main.app)
+    tool_call(client, "book_appointment", {"name": "Al Bo", "phone": "4313387322", "service": "haircut",
+              "barber": "Romeo", "day": "2026-11-20", "start_time": "16:00", "email": ""}, "book it")
+    assert emails == []
+    answer = tool_call(client, "book_appointment", {"name": "Cy Do", "phone": "4313387323",
+                       "service": "haircut", "barber": "Damir", "day": "2026-11-20", "start_time": "16:00",
+                       "email": "jay paul at gmail"}, "book it")
+    assert "doesn't look like a complete email" in answer["results"][0]["error"]
+    assert not [a for a in scheduler.list_appointments() if a["name"] == "Cy Do"]

@@ -153,26 +153,29 @@ class PostgresStore:
 
     @staticmethod
     def _row_to_dict(row):
-        appt_id, name, phone, service, barber, day, start = row
-        return {"id": appt_id, "name": name, "phone": phone, "service": service,
+        appt_id, name, phone, service, barber, day, start, email = row
+        appt = {"id": appt_id, "name": name, "phone": phone, "service": service,
                 "barber": barber, "date": day.isoformat(), "start": start.strftime("%H:%M")}
+        if email:
+            appt["email"] = email
+        return appt
 
     @contextmanager
     def transaction(self):
         with self._connect() as conn:          # commits on success, rolls back on error
             with conn.cursor() as cur:
                 cur.execute("select pg_advisory_xact_lock(%s)", (self.LOCK_KEY,))
-                cur.execute("select id, name, phone, service, barber, date, start_time "
+                cur.execute("select id, name, phone, service, barber, date, start_time, email "
                             "from appointments")
                 book = _Book([self._row_to_dict(r) for r in cur.fetchall()])
                 yield book
                 for action, data in book.changes:
                     if action == "add":
                         cur.execute(
-                            "insert into appointments (id, name, phone, service, barber, date, start_time) "
-                            "values (%s, %s, %s, %s, %s, %s, %s)",
+                            "insert into appointments (id, name, phone, service, barber, date, start_time, email) "
+                            "values (%s, %s, %s, %s, %s, %s, %s, %s)",
                             (data["id"], data["name"], data["phone"], data["service"],
-                             data["barber"], data["date"], data["start"]))
+                             data["barber"], data["date"], data["start"], data.get("email")))
                     elif action == "update":
                         cur.execute(
                             "update appointments set barber = %s, date = %s, start_time = %s where id = %s",

@@ -167,7 +167,7 @@ def appointment_by_id(appointment_id) -> dict | None:
 
 def queue_texts(background: BackgroundTasks, name, before, answer, call_id):
     """After a booking change, line up the confirmation texts (sent once Vapi has its answer)."""
-    if name not in CHANGE_TOOLS or not notify.enabled():
+    if name not in CHANGE_TOOLS:
         return
     action = CHANGE_TOOLS[name]
     if action == "cancelled":
@@ -177,8 +177,11 @@ def queue_texts(background: BackgroundTasks, name, before, answer, call_id):
         appt, old = appointment_by_id(found.group(1) if found else None), before
     if not appt:
         return
-    background.add_task(notify.send_texts, notify.plan_texts(action, appt, old),
-                        appt["id"], call_id, record)
+    if notify.enabled():
+        background.add_task(notify.send_texts, notify.plan_texts(action, appt, old),
+                            appt["id"], call_id, record)
+    if appt.get("email") and notify.customer_email_enabled():
+        background.add_task(notify.send_customer_email, action, appt, old, call_id, record)
 
 
 @app.post("/vapi/tools")
@@ -349,7 +352,7 @@ def parse_end_of_call_report(message: dict) -> dict:
 
 
 @app.post("/vapi/events")
-async def vapi_events(request: Request):
+async def vapi_events(request: Request, background: BackgroundTasks):
     """Receives Vapi's server messages for the assistant. Only end-of-call reports are stored."""
     if TOOLS_SECRET and not secrets.compare_digest(
             request.headers.get("x-tools-secret", ""), TOOLS_SECRET):
@@ -372,6 +375,10 @@ async def vapi_events(request: Request):
     record("call_ended", f"Call ended after {when} ({call['ended_reason'] or 'no reason given'}).",
            call_id=call["id"], details={"caller_number": call["caller_number"]})
     log.info("CALL SAVED %s (%s)", call["id"], when)
+    if notify.email_enabled():
+        events = [e for e in reversed(scheduler.store.list_events(1000))  # oldest first
+                  if e.get("call_id") == call["id"] and e["kind"] != "call_ended"]
+        background.add_task(notify.email_owner_about_call, call, events, record)
     return {"ok": True}
 
 

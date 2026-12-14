@@ -8,6 +8,7 @@ That keeps the business rules easy to read and easy to test.
 
 import json
 import random
+import re
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -258,11 +259,27 @@ def check_availability(day: str, service: str, barber: str | None = None,
     return f"Open times on {d.strftime('%A')}, {d.isoformat()}: " + " ".join(lines)
 
 
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[a-z]{2,}$")
+
+
+def clean_email(email: str | None) -> str | None:
+    """Optional. Returns a tidy email, None if not given, or raises if it can't be right."""
+    if not email or not str(email).strip() or str(email).strip().lower() in ("none", "no", "n/a"):
+        return None
+    email = "".join(str(email).split()).lower()
+    if not EMAIL_PATTERN.match(email):
+        raise BookingError(f"'{email}' doesn't look like a complete email address, so nothing was "
+                           "booked. Ask the caller to spell it again, or book without an email.")
+    return email
+
+
 def book_appointment(name: str, phone: str, service: str, barber: str,
-                     day: str, start_time: str, now: datetime | None = None) -> str:
+                     day: str, start_time: str, email: str | None = None,
+                     now: datetime | None = None) -> str:
     now = now or now_local()
     if not name or not normalize_phone(phone) or len(normalize_phone(phone)) != 10:
         raise BookingError("A full name and a 10-digit phone number are needed to book.")
+    email = clean_email(email)
     d = parse_date(day)
     t = parse_time(start_time)
     minutes = check_service(service)
@@ -291,9 +308,12 @@ def book_appointment(name: str, phone: str, service: str, barber: str,
             "date": d.isoformat(),
             "start": t.strftime("%H:%M"),
         }
+        if email:
+            appt["email"] = email
         book.add(appt)
 
-    return f"Booked: {describe(appt)} for {appt['name']}."
+    emailed = f" A confirmation email will go to {email}." if email else ""
+    return f"Booked: {describe(appt)} for {appt['name']}.{emailed}"
 
 
 def find_appointment(name: str, phone: str, now: datetime | None = None) -> str:

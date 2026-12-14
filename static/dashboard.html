@@ -91,7 +91,8 @@
   .kind.reset { background: #efedff; color: #534ab7; }
   .kind.call_ended { background: #f1efe8; color: #444441; }
   .kind.text_sent { background: #e6f1fb; color: #185fa5; }
-  .kind.text_failed { background: #fcebeb; color: #a32d2d; }
+  .kind.text_failed, .kind.email_failed { background: #fcebeb; color: #a32d2d; }
+  .kind.email_sent { background: #e1f5ee; color: #0f6e56; }
   a.calllink { color: inherit; }
   .calls { display: grid; grid-template-columns: minmax(280px, 360px) 1fr; gap: 16px; align-items: start; }
   section.call-list { margin-bottom: 0; padding: 0; max-height: calc(100vh - 170px); overflow-y: auto; }
@@ -206,10 +207,11 @@ const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov
 
 let data = null, weekOffset = 0, barberFilter = "All", showPast = false;
 let events = [], kindFilter = "all", calls = [], openCallId = null;
-const KIND_LABELS = { call_ended: "Call ended", text_sent: "Text sent", text_failed: "Text failed" };
+const KIND_LABELS = { call_ended: "Call ended", text_sent: "Text sent", text_failed: "Text failed",
+                      email_sent: "Email sent", email_failed: "Email failed" };
 const kindLabel = k => KIND_LABELS[k] || k.charAt(0).toUpperCase() + k.slice(1);
 const KINDS = [["all", "All"], ["booked", "Booked"], ["rescheduled", "Rescheduled"], ["cancelled", "Cancelled"],
-               ["blocked", "Blocked"], ["failed", "Failed"], ["texts", "Texts"], ["call_ended", "Calls"]];
+               ["blocked", "Blocked"], ["failed", "Failed"], ["texts", "Texts & emails"], ["call_ended", "Calls"]];
 
 // ----- date helpers (dates are "YYYY-MM-DD" strings, handled in UTC to avoid timezone drift)
 const toDate = s => new Date(s + "T00:00:00Z");
@@ -266,7 +268,7 @@ function fmtWhen(e) {   // the server already converted the time to the shop's t
 
 function kindMatches(e, key) {
   if (key === "failed") return e.kind === "failed" || e.kind === "error";
-  if (key === "texts") return e.kind === "text_sent" || e.kind === "text_failed";
+  if (key === "texts") return e.kind.startsWith("text_") || e.kind.startsWith("email_");
   return e.kind === key;
 }
 
