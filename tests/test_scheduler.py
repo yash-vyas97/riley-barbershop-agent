@@ -232,3 +232,40 @@ def test_reset_is_logged_and_never_erases_the_log():
     client.post("/reset")
     kinds = [e["kind"] for e in client.get("/api/activity").json()["events"]]
     assert kinds == ["reset", "booked"]
+
+
+# ----- Calls (Vapi end-of-call reports) -----
+
+def end_of_call_report(call_id="call-777", kind="end-of-call-report"):
+    return {"message": {
+        "type": kind, "endedReason": "customer-ended-call",
+        "startedAt": "2026-11-18T18:00:00Z", "endedAt": "2026-11-18T18:01:30Z",
+        "call": {"id": call_id, "customer": {"number": "+12045550101"}},
+        "analysis": {"summary": "Caller asked about prices."},
+        "artifact": {"recordingUrl": "https://example.com/r.wav", "transcript": "AI: Hi\nUser: Hello",
+                     "messages": [{"role": "system", "message": "prompt"},
+                                  {"role": "bot", "message": "Hi", "secondsFromStart": 1},
+                                  {"role": "user", "message": "Hello", "secondsFromStart": 3},
+                                  {"role": "tool_calls", "toolCalls": [{"function": {"name": "check_availability"}}]}]},
+    }}
+
+
+def test_call_report_is_saved_and_shown(monkeypatch):
+    monkeypatch.setattr(main, "TOOLS_SECRET", "s3cret")
+    monkeypatch.setattr(main, "ADMIN_PASSWORD", "pw")
+    client = TestClient(main.app)
+    assert client.post("/vapi/events", json=end_of_call_report()).status_code == 401
+    headers = {"x-tools-secret": "s3cret"}
+    assert client.post("/vapi/events", json=end_of_call_report(), headers=headers).status_code == 200
+    client.post("/vapi/events", json=end_of_call_report(), headers=headers)            # Vapi retry
+    client.post("/vapi/events", json=end_of_call_report("other", "status-update"), headers=headers)  # ignored
+
+    assert client.get("/api/calls").status_code == 401
+    calls = client.get("/api/calls", auth=("owner", "pw")).json()["calls"]
+    assert [c["id"] for c in calls] == ["call-777"]
+    assert calls[0]["duration_seconds"] == 90 and calls[0]["caller_number"] == "+12045550101"
+    call = client.get("/api/calls/call-777", auth=("owner", "pw")).json()
+    assert call["recording_url"] == "https://example.com/r.wav"
+    assert [m["role"] for m in call["messages"]] == ["riley", "caller", "tool"]
+    assert [e["kind"] for e in call["events"]] == ["call_ended"]                         # logged once
+    assert client.get("/api/calls/nope", auth=("owner", "pw")).status_code == 404

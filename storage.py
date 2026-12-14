@@ -109,6 +109,30 @@ class JsonStore:
         events = json.loads(path.read_text()) if path.exists() else []
         return list(reversed(events))[:limit]
 
+    # ----- calls (one row per phone call, from Vapi's end-of-call report) -----
+    def _calls_path(self):
+        return self.path.with_name("calls.json")
+
+    def _read_calls(self):
+        path = self._calls_path()
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def save_call(self, call: dict) -> bool:
+        """Save a call report. Returns True if this call is new, False if it was a repeat."""
+        with self._lock:
+            calls = self._read_calls()
+            is_new = call["id"] not in calls
+            calls[call["id"]] = {**calls.get(call["id"], {}), **call, "received_at": _now_iso()}
+            self._calls_path().write_text(json.dumps(calls, indent=2))
+            return is_new
+
+    def list_calls(self, limit: int = 100):
+        calls = sorted(self._read_calls().values(), key=lambda c: c.get("started_at") or "", reverse=True)
+        return [{k: v for k, v in c.items() if k not in ("messages", "transcript")} for c in calls[:limit]]
+
+    def get_call(self, call_id: str):
+        return self._read_calls().get(call_id)
+
 
 # ---------------------------------------------------------------------------
 # PostgreSQL (Supabase)
@@ -172,6 +196,47 @@ class PostgresStore:
                 "from activity order by created_at desc, id desc limit %s", (limit,)).fetchall()
         return [{"id": r[0], "created_at": r[1].isoformat(), "kind": r[2], "summary": r[3],
                  "appointment_id": r[4], "call_id": r[5], "details": r[6] or {}} for r in rows]
+
+    # ----- calls (one row per phone call, from Vapi's end-of-call report) -----
+    CALL_COLUMNS = ("id", "started_at", "ended_at", "duration_seconds", "ended_reason", "caller_number",
+                    "summary", "transcript", "messages", "recording_url", "cost")
+
+    def save_call(self, call: dict) -> bool:
+        """Save a call report. Returns True if this call is new, False if it was a repeat."""
+        values = [json.dumps(call.get(c) or []) if c == "messages" else call.get(c) for c in self.CALL_COLUMNS]
+        cols = ", ".join(self.CALL_COLUMNS)
+        updates = ", ".join(f"{c} = excluded.{c}" for c in self.CALL_COLUMNS if c != "id")
+        with self._connect() as conn:
+            # Vapi may retry a report: insert it, or update the row if we already have this call.
+            # "xmax = 0" is Postgres's way of telling us the row was inserted rather than updated.
+            row = conn.execute(f"insert into calls ({cols}) values ({', '.join(['%s'] * len(values))}) "
+                               f"on conflict (id) do update set {updates}, received_at = now() "
+                               "returning (xmax = 0)", values).fetchone()
+            return bool(row[0])
+
+    @staticmethod
+    def _call_row(row, columns):
+        call = dict(zip(columns, row))
+        for key in ("started_at", "ended_at"):
+            if call.get(key):
+                call[key] = call[key].isoformat()
+        if call.get("cost") is not None:
+            call["cost"] = float(call["cost"])
+        return call
+
+    def list_calls(self, limit: int = 100):
+        cols = ["id", "started_at", "ended_at", "duration_seconds", "ended_reason", "caller_number",
+                "summary", "recording_url", "cost"]
+        with self._connect() as conn:
+            rows = conn.execute(f"select {', '.join(cols)} from calls "
+                                "order by started_at desc nulls last limit %s", (limit,)).fetchall()
+        return [self._call_row(r, cols) for r in rows]
+
+    def get_call(self, call_id: str):
+        cols = list(self.CALL_COLUMNS)
+        with self._connect() as conn:
+            row = conn.execute(f"select {', '.join(cols)} from calls where id = %s", (call_id,)).fetchone()
+        return self._call_row(row, cols) if row else None
 
     def replace_all(self, appointments):
         with self.transaction() as book:

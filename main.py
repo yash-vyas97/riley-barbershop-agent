@@ -265,3 +265,121 @@ def api_activity(limit: int = 200):
         e["local_date"] = when.date().isoformat()
         e["local_time"] = when.strftime("%I:%M %p").lstrip("0")
     return {"events": events}
+
+
+# ---------------------------------------------------------------------------
+# Calls: Vapi sends an end-of-call report (transcript, recording, summary) to the
+# assistant's Server URL when each call ends. We save it so the owner can review
+# every conversation, and link it to the bookings Riley made during that call.
+# ---------------------------------------------------------------------------
+
+def _seconds_between(start: str | None, end: str | None) -> int | None:
+    try:
+        a = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        b = datetime.fromisoformat(end.replace("Z", "+00:00"))
+        return max(0, round((b - a).total_seconds()))
+    except (AttributeError, ValueError):
+        return None
+
+
+def _conversation(messages: list) -> list[dict]:
+    """Keep what the owner cares about: who said what, and which tools Riley used."""
+    lines = []
+    for m in messages or []:
+        role = m.get("role")
+        seconds = m.get("secondsFromStart")
+        if role in ("user", "bot", "assistant") and (m.get("message") or m.get("content")):
+            lines.append({"role": "caller" if role == "user" else "riley",
+                          "text": m.get("message") or m.get("content"), "seconds": seconds})
+        elif role == "tool_calls":
+            for tc in m.get("toolCalls") or []:
+                name = (tc.get("function") or {}).get("name")
+                if name:
+                    lines.append({"role": "tool", "text": f"Used {name}", "seconds": seconds})
+    return lines
+
+
+def parse_end_of_call_report(message: dict) -> dict:
+    call = message.get("call") or {}
+    artifact = message.get("artifact") or {}
+    recording = artifact.get("recording") or {}
+    started = message.get("startedAt") or call.get("startedAt")
+    ended = message.get("endedAt") or call.get("endedAt")
+    duration = message.get("durationSeconds")
+    return {
+        "id": call.get("id"),
+        "started_at": started,
+        "ended_at": ended,
+        "duration_seconds": round(duration) if isinstance(duration, (int, float)) else _seconds_between(started, ended),
+        "ended_reason": message.get("endedReason") or call.get("endedReason"),
+        "caller_number": (call.get("customer") or message.get("customer") or {}).get("number"),
+        "summary": (message.get("analysis") or {}).get("summary") or message.get("summary"),
+        "transcript": artifact.get("transcript") or message.get("transcript"),
+        "messages": _conversation(artifact.get("messages") or message.get("messages")),
+        "recording_url": (artifact.get("recordingUrl") or message.get("recordingUrl")
+                          or recording.get("url") or (recording.get("mono") or {}).get("combinedUrl")
+                          or recording.get("stereoUrl")),
+        "cost": message.get("cost") or call.get("cost"),
+    }
+
+
+@app.post("/vapi/events")
+async def vapi_events(request: Request):
+    """Receives Vapi's server messages for the assistant. Only end-of-call reports are stored."""
+    if TOOLS_SECRET and not secrets.compare_digest(
+            request.headers.get("x-tools-secret", ""), TOOLS_SECRET):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    message = (await request.json()).get("message", {})
+    if message.get("type") != "end-of-call-report":
+        return {"ok": True}
+    call = parse_end_of_call_report(message)
+    if not call["id"]:
+        return {"ok": True}
+    try:
+        is_new = scheduler.store.save_call(call)
+    except Exception:
+        log.exception("Could not save the call report")
+        raise HTTPException(status_code=500, detail="Could not save call")  # Vapi will retry
+    if not is_new:  # Vapi retried a report we already have: don't log the call twice
+        return {"ok": True}
+    length = call["duration_seconds"]
+    when = f"{length // 60}m {length % 60:02d}s" if isinstance(length, int) else "unknown length"
+    record("call_ended", f"Call ended after {when} ({call['ended_reason'] or 'no reason given'}).",
+           call_id=call["id"], details={"caller_number": call["caller_number"]})
+    log.info("CALL SAVED %s (%s)", call["id"], when)
+    return {"ok": True}
+
+
+def _local(iso: str | None) -> dict:
+    if not iso:
+        return {"local_date": None, "local_time": None}
+    when = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(scheduler.SHOP_TZ)
+    return {"local_date": when.date().isoformat(), "local_time": when.strftime("%I:%M %p").lstrip("0")}
+
+
+@app.get("/api/calls", dependencies=[Depends(require_admin)])
+def api_calls(limit: int = 100):
+    """Recent calls, newest first, with what Riley did on each one."""
+    outcomes: dict[str, list[str]] = {}
+    for e in scheduler.store.list_events(1000):
+        if e.get("call_id") and e["kind"] not in ("call_ended",):
+            outcomes.setdefault(e["call_id"], []).append(e["kind"])
+    calls = scheduler.store.list_calls(min(limit, 500))
+    for c in calls:
+        c.update(_local(c.get("started_at")))
+        c["outcomes"] = list(reversed(outcomes.get(c["id"], [])))
+    return {"calls": calls}
+
+
+@app.get("/api/calls/{call_id}", dependencies=[Depends(require_admin)])
+def api_call(call_id: str):
+    """One call: full transcript, recording and the activity it caused."""
+    call = scheduler.store.get_call(call_id)
+    if call is None:
+        raise HTTPException(status_code=404, detail="Call not found")
+    call.update(_local(call.get("started_at")))
+    events = [e for e in scheduler.store.list_events(1000) if e.get("call_id") == call_id]
+    for e in events:
+        e.update(_local(e["created_at"]))
+    call["events"] = list(reversed(events))
+    return call
